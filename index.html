@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="ar">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>مناوبة الغروب | Sunset Shift 3D</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: sans-serif; user-select: none; }
+        #canvas-container { width: 100vw; height: 100vh; }
+        
+        /* واجهة أزرار اللمس للهواتف */
+        #touch-controls {
+            position: absolute; bottom: 20px; left: 20px; right: 20px;
+            display: none; justify-content: space-between; pointer-events: none;
+        }
+        .joystick-btn {
+            width: 60px; height: 60px; background: rgba(255,255,255,0.2);
+            border: 2px solid #fff; border-radius: 50%; color: #fff;
+            display: flex; align-items: center; justify-content: center;
+            font-weight: bold; pointer-events: auto; touch-action: manipulation;
+        }
+        #look-controls {
+            position: absolute; right: 20px; top: 50%; transform: translateY(-50%);
+            display: none; flex-direction: column; gap: 10px; pointer-events: auto;
+        }
+
+        /* شاشة سرد القصة النصية المدمجة */
+        #story-hud {
+            position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+            background: rgba(0,0,0,0.7); color: #ff5500; padding: 10px 20px;
+            border-radius: 5px; font-size: 1.2rem; text-align: center; pointer-events: none;
+        }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+
+    <div id="story-hud">استيقظت من النوم... اخرج من المنزل وتوجه إلى عملك في المحل</div>
+    <div id="canvas-container"></div>
+
+    <div id="touch-controls">
+        <div style="display:grid; grid-template-columns: repeat(3, 50px); gap: 5px; pointer-events:auto;">
+            <div></div><div class="joystick-btn" id="btn-up">▲</div><div></div>
+            <div class="joystick-btn" id="btn-left">◀</div><div></div><div class="joystick-btn" id="btn-right">▶</div>
+            <div></div><div class="joystick-btn" id="btn-down">▼</div><div></div>
+        </div>
+    </div>
+    
+    <div id="look-controls">
+        <div class="joystick-btn" id="btn-look-left">⟲</div>
+        <div class="joystick-btn" id="btn-look-right">⟳</div>
+    </div>
+
+    <script>
+        // التجهيزات الأساسية للمحرك ثلاثي الأبعاد
+        let scene, camera, renderer;
+        let player = { height: 1.6, speed: 0.08, rotSpeed: 0.03, x: 0, z: 0, rot: 0 };
+        let keyboard = {};
+        let currentZone = "home"; // المناطق: home -> street -> shop
+
+        // مجسمات البيئة للتحقق من الاصطدام والمواقع
+        let houseMesh, streetMesh, shopMesh;
+        let hud = document.getElementById("story-hud");
+
+        // اكتشاف إذا كان الجهاز يدعم اللمس (موبايل/تابلت)
+        const isTouchDevice = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+        if(isTouchDevice) {
+            document.getElementById("touch-controls").style.display = "flex";
+            document.getElementById("look-controls").style.display = "flex";
+        }
+
+        init();
+        animate();
+
+        function init() {
+            // 1. إنشاء المشهد والفيزياء البصرية
+            scene = new THREE.Scene();
+            // تطبيق ضباب العصر والغروب (تشتت الضوء الجوي في الفيزياء)
+            scene.background = new THREE.Color(0x3a1d28); // سماء عصر داكنة
+            scene.fog = new THREE.FogExp2(0x3a1d28, 0.05);
+
+            // 2. الكاميرا (منظور الشخص الأول)
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(player.x, player.height, player.z);
+
+            // 3. الإضاءة (محاكاة أشعة شمس العصر المنخفضة والخافتة)
+            let sunLight = new THREE.DirectionalLight(0xff5500, 0.8);
+            sunLight.position.set(10, 2, -10).normalize();
+            scene.add(sunLight);
+            
+            let ambientLight = new THREE.AmbientLight(0x22111a, 0.5);
+            scene.add(ambientLight);
+
+            // 4. بناء العالم الافتراضي (المراحل)
+            buildWorld();
+
+            // 5. أدوات العرض (Renderer)
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            document.getElementById("canvas-container").appendChild(renderer.domElement);
+
+            // 6. مستمعات الأحداث (الكمبيوتر)
+            window.addEventListener('keydown', (e) => { keyboard[e.code] = true; });
+            window.addEventListener('keyup', (e) => { keyboard[e.code] = false; });
+            
+            // مستمعات الأحداث (اللمس للموبايل)
+            setupTouchListeners();
+
+            window.addEventListener('resize', onWindowResize);
+        }
+
+        function buildWorld() {
+            // هندسة المرحلة الأولى: المنزل (مساحة صغيرة مغلقة)
+            let homeGeo = new THREE.BoxGeometry(10, 5, 10);
+            let homeMat = new THREE.MeshStandardMaterial({ color: 0x221111, side: THREE.BackSide });
+            houseMesh = new THREE.Mesh(homeGeo, homeMat);
+            houseMesh.position.set(0, 2.5, 0);
+            scene.add(houseMesh);
+
+            // باب المنزل المؤدي للشارع
+            let doorGeo = new THREE.BoxGeometry(2, 3, 0.2);
+            let doorMat = new THREE.MeshBasicMaterial({ color: 0xff5500 });
+            let door = new THREE.Mesh(doorGeo, doorMat);
+            door.position.set(0, 1.5, 4.9);
+            scene.add(door);
+
+            // هندسة المرحلة الثانية: الشارع (ممر طويل ممتد)
+            let streetGeo = new THREE.BoxGeometry(12, 0.1, 60);
+            let streetMat = new THREE.MeshStandardMaterial({ color: 0x111115 });
+            streetMesh = new THREE.Mesh(streetGeo, streetMat);
+            streetMesh.position.set(0, 0, 35);
+            scene.add(streetMesh);
+
+            // هندسة المرحلة الثالثة: المحل/المطعم في نهاية الشارع
+            let shopGeo = new THREE.BoxGeometry(15, 6, 15);
+            let shopMat = new THREE.MeshStandardMaterial({ color: 0x0a0a10, side: THREE.BackSide });
+            shopMesh = new THREE.Mesh(shopGeo, shopMat);
+            shopMesh.position.set(0, 3, 70);
+            scene.add(shopMesh);
+
+            // لوحة إضاءة المحل المرعبة
+            let signGeo = new THREE.BoxGeometry(6, 1.5, 0.5);
+            let signMat = new THREE.MeshBasicMaterial({ color: 0x00ff33 });
+            let sign = new THREE.Mesh(signGeo, signMat);
+            sign.position.set(0, 5, 62.3);
+            scene.add(sign);
+        }
+
+        // إعداد متغيرات اللمس وتخزينها دورياً
+        let touchMovement = { forward: 0, side: 0, rotate: 0 };
+        function setupTouchListeners() {
+            const bindTouch = (id, action, value) => {
+                const el = document.getElementById(id);
+                el.addEventListener('touchstart', (e) => { e.preventDefault(); touchMovement[action] = value; });
+                el.addEventListener('touchend', () => { touchMovement[action] = 0; });
+            };
+            bindTouch('btn-up', 'forward', 1);
+            bindTouch('btn-down', 'forward', -1);
+            bindTouch('btn-left', 'side', -1);
+            bindTouch('btn-right', 'side', 1);
+            bindTouch('btn-look-left', 'rotate', 1);
+            bindTouch('btn-look-right', 'rotate', -1);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            // معالجة حركة الالتفات (الدوران) - كمبيوتر وموبايل
+            if (keyboard['ArrowLeft'] || keyboard['KeyA'] || touchMovement.rotate === 1) player.rot += player.rotSpeed;
+            if (keyboard['ArrowRight'] || keyboard['KeyD'] || touchMovement.rotate === -1) player.rot -= player.rotSpeed;
+
+            // حساب اتجاهات الحركة بناءً على زاوية الرؤية الدائرية (حساب مثلثات فيزيائي)
+            let forwardX = Math.sin(player.rot);
+            let forwardZ = Math.cos(player.rot);
+
+            // معالجة الحركة للأمام والخلف (الأسهم أو الأزرار)
+            if (keyboard['ArrowUp'] || keyboard['KeyW'] || touchMovement.forward === 1) {
+                player.x += forwardX * player.speed;
+                player.z += forwardZ * player.speed;
+            }
+            if (keyboard['ArrowDown'] || keyboard['KeyS'] || touchMovement.forward === -1) {
+                player.x -= forwardX * player.speed;
+                player.z -= forwardZ * player.speed;
+            }
+
+            // تحديث موقع الكاميرا
+            camera.position.x = player.x;
+            camera.position.z = player.z;
+            camera.rotation.y = player.rot;
+
+            // نظام تتبع المناطق الجغرافية والتحولات النفسية للقصة
+            checkGameZones();
+
+            renderer.render(scene, camera);
+        }
+
+        function checkGameZones() {
+            // الخروج من المنزل إلى الشارع (تجاوز الباب عند المحور Z = 5)
+            if (currentZone === "home" && player.z > 5) {
+                currentZone = "street";
+                hud.innerText = "أنت في الشارع الآن... الجو عصر عاصف وموحش، توجه مباشرة للمحل";
+                hud.style.color = "#ffaa00";
+                scene.fog.density = 0.08; // زيادة كثافة الضباب في الشارع
+            }
+            
+            // دخول المحل (الوصول للمحور Z = 62)
+            if (currentZone === "street" && player.z > 62) {
+                currentZone = "shop";
+                hud.innerText = "الساعة 12:00 منتصف الليل. بدأت مناوبتك المرعبة... انتظر الزبائن!";
+                hud.style.color = "#ff0000";
+                scene.background = new THREE.Color(0x020205); // إظلام كامل للبيئة بالداخل
+                scene.fog.density = 0.02;
+            }
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+    </script>
+</body>
+</html>
